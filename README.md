@@ -114,6 +114,19 @@ logged-in session load during asset discovery. To stop sending them, set
 `PERCY_DO_NOT_USE_CAPTURED_COOKIES=true`. With this set, assets that need a session may fail to load
 and snapshots can render incorrectly; the SDK logs a warning once when the option is active.
 
+### Server identity
+
+When `percy exec` provides a per-run secret (`PERCY_SERVER_TOKEN`), page data and cookies are sent
+only to a server that proves it belongs to the run. The SDK checks this at startup and again before
+each snapshot or screenshot is sent. If the check fails, the SDK logs why and disables snapshots;
+your tests keep running. `percy exec` sets the secret for you. If you start the server with
+`percy exec:start`, set the same value (at least 32 printable characters, no spaces) for both the
+server and the tests.
+
+Without a secret (an older Percy CLI, or no `percy exec`) the server cannot be checked and the SDK
+logs a warning once. Set `PERCY_REQUIRE_SERVER_IDENTITY=true` to disable snapshots in that case,
+which is recommended on shared or persistent CI agents and multi-user machines.
+
 
 ## Upgrading
 
