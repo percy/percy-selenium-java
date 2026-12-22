@@ -1,5 +1,6 @@
 package io.percy.selenium;
 
+import org.apache.http.Header;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpResponse;
 import org.apache.http.util.EntityUtils;
@@ -15,12 +16,18 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nullable;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 import org.openqa.selenium.*;
 import org.openqa.selenium.chrome.ChromeDriver;
@@ -45,6 +52,16 @@ public class Percy {
 
     // Maybe get the CLI server address
     private static String PERCY_SERVER_ADDRESS = System.getenv().getOrDefault("PERCY_SERVER_ADDRESS", "http://localhost:5338");
+
+    // Per-run secret `percy exec` sets next to the address. The server has to prove it
+    // holds this before the SDK trusts it. It is never sent over the wire.
+    private static String PERCY_SERVER_TOKEN = System.getenv().getOrDefault("PERCY_SERVER_TOKEN", "");
+
+    // Opt-in strict mode: disable Percy when the server's identity cannot be verified
+    private static boolean PERCY_REQUIRE_SERVER_IDENTITY = "true".equalsIgnoreCase(
+        System.getenv().getOrDefault("PERCY_REQUIRE_SERVER_IDENTITY", "false").trim());
+
+    private static final AtomicBoolean identityUnverifiedWarned = new AtomicBoolean(false);
 
     // Upper bound for readiness.timeoutMs, matching the Percy CLI config schema.
     private static final long MAX_READINESS_TIMEOUT_MS = 60000L;
@@ -74,6 +91,10 @@ public class Percy {
     protected String sessionType = null;
     protected JSONObject eligibleWidths;
     private JSONObject cliConfig;
+
+    // Set by healthcheck() once the server proves it holds the run token. It has no
+    // initialiser and must stay above isPercyEnabled, so nothing resets it afterwards.
+    private boolean isServerIdentityVerified;
 
     // Is the Percy server running or not
     private boolean isPercyEnabled = healthcheck();
@@ -290,7 +311,7 @@ public class Percy {
         String queryParam = buildWidthsQueryParam(widths);
         RequestConfig requestConfig = buildRequestConfig(WIDTHS_CONFIG_TIMEOUT_MS);
 
-        try (CloseableHttpClient httpClient = HttpClients.custom().setDefaultRequestConfig(requestConfig).build()) {
+        try (CloseableHttpClient httpClient = HttpClients.custom().setDefaultRequestConfig(requestConfig).disableRedirectHandling().build()) {
             HttpResponse response = fetchWidthsConfigResponse(httpClient, queryParam);
             return parseWidthsConfigResponse(response);
         } catch (RuntimeException re) {
@@ -553,9 +574,16 @@ public class Percy {
      * Checks to make sure the local Percy server is running. If not, disable Percy.
      */
     private boolean healthcheck() {
-        try (CloseableHttpClient httpClient = HttpClientBuilder.create().build()) {
+        try (CloseableHttpClient httpClient = HttpClientBuilder.create().disableRedirectHandling().build()) {
             //Creating a HttpGet object
             HttpGet httpget = new HttpGet(PERCY_SERVER_ADDRESS + "/percy/healthcheck");
+
+            // Challenge the server to prove it holds the run token
+            String nonce = null;
+            if (hasServerToken()) {
+                nonce = newNonce();
+                httpget.setHeader("x-percy-nonce", nonce);
+            }
 
             //Executing the Get request
             HttpResponse response = httpClient.execute(httpget);
@@ -582,6 +610,10 @@ public class Percy {
 
                 return false;
             }
+            // Nothing from the response body is used until the server is trusted
+            if (!checkServerIdentity(response, nonce)) {
+                return false;
+            }
             HttpEntity entity = response.getEntity();
             String responseString = EntityUtils.toString(entity, "UTF-8");
             JSONObject responseObject = new JSONObject(responseString);
@@ -597,6 +629,65 @@ public class Percy {
 
             return false;
         }
+    }
+
+    private static boolean hasServerToken() {
+        return !PERCY_SERVER_TOKEN.trim().isEmpty();
+    }
+
+    // 16 random bytes as 32 lowercase hex characters
+    private static String newNonce() {
+        byte[] bytes = new byte[16];
+        new SecureRandom().nextBytes(bytes);
+        return toHex(bytes);
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder hex = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            hex.append(String.format("%02x", b & 0xff));
+        }
+        return hex.toString();
+    }
+
+    // Compares the proof, byte for byte, with the lowercase hex HMAC-SHA256 of the nonce.
+    private static boolean proofMatches(String token, String nonce, String proof) throws GeneralSecurityException {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String expected = toHex(mac.doFinal(nonce.getBytes(StandardCharsets.UTF_8)));
+        return MessageDigest.isEqual(
+            expected.getBytes(StandardCharsets.UTF_8), proof.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Decides whether the server that answered the healthcheck may be trusted. With a
+     * run token the server must prove it holds it. Without one (older CLIs) the server
+     * cannot be verified: warn once, or refuse in strict mode.
+     */
+    private boolean checkServerIdentity(HttpResponse response, String nonce) throws GeneralSecurityException {
+        if (nonce != null) {
+            Header proof = response.getFirstHeader("x-percy-proof");
+            isServerIdentityVerified = proof != null && proofMatches(PERCY_SERVER_TOKEN, nonce, proof.getValue());
+            if (!isServerIdentityVerified) {
+                log("The server at " + PERCY_SERVER_ADDRESS + " could not prove it is the Percy CLI "
+                    + "for this run, disabling snapshots");
+            }
+            return isServerIdentityVerified;
+        }
+
+        if (PERCY_REQUIRE_SERVER_IDENTITY) {
+            log("PERCY_REQUIRE_SERVER_IDENTITY is set but there is no PERCY_SERVER_TOKEN to verify "
+                + "the Percy server with, disabling snapshots. Run your tests with a Percy CLI "
+                + "version that provides the token, using `percy exec`.");
+            return false;
+        }
+
+        if (identityUnverifiedWarned.compareAndSet(false, true)) {
+            log("Could not verify the identity of the Percy server at " + PERCY_SERVER_ADDRESS
+                + " because there is no PERCY_SERVER_TOKEN. Upgrade @percy/cli and run your tests "
+                + "with `percy exec`.", "warn");
+        }
+        return true;
     }
 
     /**
@@ -661,9 +752,15 @@ public class Percy {
      * the DOM. Without it, snapshots cannot be captured.
      */
     private String fetchPercyDOM() {
+        // The script runs in the page under test, so never load it from a server that
+        // had to prove its identity and did not.
+        if (!isServerIdentityVerified && (hasServerToken() || PERCY_REQUIRE_SERVER_IDENTITY)) {
+            isPercyEnabled = false;
+            return "";
+        }
         if (!domJs.trim().isEmpty()) { return domJs; }
 
-        try (CloseableHttpClient httpClient = HttpClientBuilder.create().build()) {
+        try (CloseableHttpClient httpClient = HttpClientBuilder.create().disableRedirectHandling().build()) {
             HttpGet httpget = new HttpGet(PERCY_SERVER_ADDRESS + "/percy/dom.js");
             HttpResponse response = httpClient.execute(httpget);
             int statusCode = response.getStatusLine().getStatusCode();
@@ -736,7 +833,7 @@ public class Percy {
                 .setConnectTimeout(timeout)
                 .build();
 
-        try (CloseableHttpClient httpClient = HttpClients.custom().setDefaultRequestConfig(requestConfig).build()) {
+        try (CloseableHttpClient httpClient = HttpClients.custom().setDefaultRequestConfig(requestConfig).disableRedirectHandling().build()) {
             HttpPost request = new HttpPost(PERCY_SERVER_ADDRESS + url);
             request.setEntity(entity);
             HttpResponse response = httpClient.execute(request);
