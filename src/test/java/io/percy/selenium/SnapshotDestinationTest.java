@@ -94,6 +94,29 @@ public class SnapshotDestinationTest {
     }
 
     @Test
+    public void serializerIsNotFetchedFromAListenerThatStopsProvingIdentity() throws Exception {
+        Percy percy = spy(new Percy(mockDriver()));
+        cli.proof = nonce -> Collections.<String>emptyList();
+
+        String output = captureOutput(() -> percy.snapshot("after_takeover"));
+
+        assertEquals(0, cli.domFetches);
+        assertEquals(0, cli.snapshots.size());
+        assertFalse(isEnabled(percy));
+        assertTrue(output.contains("could not prove it is this run's Percy CLI"), output);
+    }
+
+    @Test
+    public void serializerIsFetchedFromAProvenListener() throws Exception {
+        Percy percy = spy(new Percy(mockDriver()));
+
+        assertNotNull(percy.snapshot("proven_serializer"));
+
+        assertEquals(1, cli.domFetches);
+        assertEquals(1, cli.snapshots.size());
+    }
+
+    @Test
     public void snapshotIsSentWhenListenerProvesIdentity() throws Exception {
         Percy percy = webPercy(mockDriver());
 
@@ -412,6 +435,7 @@ public class SnapshotDestinationTest {
         volatile String redirectTo;
         volatile String sessionType;
         volatile int healthchecks;
+        volatile int domFetches;
         final List<String> nonces = new CopyOnWriteArrayList<>();
         final List<String> snapshots = new CopyOnWriteArrayList<>();
         final List<String> screenshots = new CopyOnWriteArrayList<>();
@@ -423,6 +447,10 @@ public class SnapshotDestinationTest {
             server.createContext("/percy/healthcheck", this::healthcheck);
             server.createContext("/percy/snapshot", exchange -> receive(exchange, snapshots));
             server.createContext("/percy/automateScreenshot", exchange -> receive(exchange, screenshots));
+            server.createContext("/percy/dom.js", exchange -> {
+                domFetches++;
+                respond(exchange, 200, "window.PercyDOM = window.PercyDOM || {};");
+            });
             server.start();
         }
 

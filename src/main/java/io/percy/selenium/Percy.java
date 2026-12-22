@@ -760,7 +760,14 @@ public class Percy {
     private String fetchPercyDOM() {
         if (!domJs.trim().isEmpty()) { return domJs; }
 
-        try (CloseableHttpClient httpClient = HttpClientBuilder.create().build()) {
+        // The script runs in the page under test: fetch it only from a server that still
+        // proves it is this run's CLI, and never through a redirect.
+        try (CloseableHttpClient httpClient = HttpClientBuilder.create().disableRedirectHandling().build()) {
+            if (PERCY_SERVER_TOKEN != null && !serverStillProvesIdentity(httpClient)) {
+                isPercyEnabled = false;
+                log(UNPROVEN_SERVER_MESSAGE);
+                return "";
+            }
             HttpGet httpget = new HttpGet(PERCY_SERVER_ADDRESS + "/percy/dom.js");
             HttpResponse response = httpClient.execute(httpget);
             int statusCode = response.getStatusLine().getStatusCode();
