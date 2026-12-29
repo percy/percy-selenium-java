@@ -123,9 +123,14 @@ your tests keep running. `percy exec` sets the secret for you. If you start the 
 `percy exec:start`, set the same value (at least 32 printable characters, no spaces) for both the
 server and the tests.
 
+If you set the secret yourself, the Percy CLI that gets it must support it: an older CLI ignores
+it and cannot prove it holds it, so snapshots are disabled.
+
 Without a secret (an older Percy CLI, or no `percy exec`) the server cannot be checked and the SDK
-logs a warning once. Set `PERCY_REQUIRE_SERVER_IDENTITY=true` to disable snapshots in that case,
-which is recommended on shared or persistent CI agents and multi-user machines.
+logs a warning once. Older Percy CLI versions never set the secret, so they keep working as before.
+Set `PERCY_REQUIRE_SERVER_IDENTITY=true` to disable snapshots in that case, which is recommended on
+shared or persistent CI agents and multi-user machines. That setting does not change runs that have
+a secret: the check always applies to them. To turn it off, unset `PERCY_SERVER_TOKEN` for the tests.
 
 
 ## Upgrading

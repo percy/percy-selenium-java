@@ -55,7 +55,10 @@ public class Percy {
     private static String PERCY_SERVER_ADDRESS = System.getenv().getOrDefault("PERCY_SERVER_ADDRESS", "http://localhost:5338");
 
     // Per-run secret `percy exec` shares with the tests. The CLI proves it holds it by
-    // answering a healthcheck challenge; the secret itself is never sent.
+    // answering a healthcheck challenge; the secret itself is never sent. Released CLIs
+    // without the proof never set it, so they take the no-secret path (warn and carry on).
+    // When it is set, the proof is required: a missing proof cannot be told apart from
+    // another process answering.
     private static String PERCY_SERVER_TOKEN = blankToNull(System.getenv("PERCY_SERVER_TOKEN"));
 
     // Refuse to use a server whose identity cannot be checked because there is no secret.
@@ -65,7 +68,8 @@ public class Percy {
     private static final AtomicBoolean unverifiedServerWarned = new AtomicBoolean(false);
 
     private static final String UNPROVEN_SERVER_MESSAGE = "The server at the Percy address could not prove "
-        + "it is this run's Percy CLI, disabling snapshots";
+        + "it is this run's Percy CLI, disabling snapshots. If you set PERCY_SERVER_TOKEN yourself, "
+        + "give the same value to a Percy CLI version that supports it.";
 
     // Upper bound for readiness.timeoutMs, matching the Percy CLI config schema.
     private static final long MAX_READINESS_TIMEOUT_MS = 60000L;
