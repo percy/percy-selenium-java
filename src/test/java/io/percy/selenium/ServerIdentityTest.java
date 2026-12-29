@@ -34,7 +34,10 @@ import static org.mockito.Mockito.*;
  * The SDK must only trust a server that proves it holds the per-run token issued by
  * {@code percy exec}. Contract: the SDK sends {@code x-percy-nonce} on
  * {@code GET /percy/healthcheck}; the CLI answers with {@code x-percy-proof}, the
- * lowercase hex HMAC-SHA256 of that nonce keyed with the token.
+ * lowercase hex HMAC-SHA256 of that nonce keyed with the token. The SDK also sends a
+ * fresh nonce on {@code GET /percy/dom.js}; the CLI signs the label {@code percy-dom-js},
+ * the nonce and the script body together, so the script that runs in the page is bound to
+ * the server that holds the token.
  */
 public class ServerIdentityTest {
 
@@ -235,6 +238,54 @@ public class ServerIdentityTest {
         assertFalse(squatter.requests.contains("/percy/dom.js"), squatter.requests.toString());
     }
 
+    @Test
+    public void domJsIsFetchedWithAFreshNonceAndVerifiedBeforeCaching() throws Exception {
+        configure(TOKEN, false);
+        FakeServer cli = startServer(nonce -> hmacHex(TOKEN, nonce));
+        Percy percy = new Percy(mock(RemoteWebDriver.class));
+
+        assertEquals("window.PercyDOM = {};", fetchDom(percy));
+        assertEquals(1, cli.domNonces.size());
+        assertTrue(cli.domNonces.get(0).matches("[0-9a-f]{32}"), cli.domNonces.get(0));
+        assertNotEquals(cli.nonces.get(0), cli.domNonces.get(0));
+
+        // the verified script is cached, so later captures do not fetch it again
+        assertEquals("window.PercyDOM = {};", fetchDom(percy));
+        assertEquals(1, cli.domNonces.size());
+    }
+
+    @Test
+    public void domJsWithoutProofIsNotUsed() throws Exception {
+        assertDomJsRejected((nonce, body) -> null);
+    }
+
+    @Test
+    public void domJsSignedWithTheHealthcheckProofIsNotUsed() throws Exception {
+        assertDomJsRejected((nonce, body) -> hmacHex(TOKEN, nonce));
+    }
+
+    @Test
+    public void domJsSignedForAnotherScriptIsNotUsed() throws Exception {
+        assertDomJsRejected((nonce, body) -> hmacHex(TOKEN, domMessage(nonce, "window.PercyDOM = null;")));
+    }
+
+    @Test
+    public void domJsSignedWithAnotherTokenIsNotUsed() throws Exception {
+        assertDomJsRejected((nonce, body) -> hmacHex("another-token-0123456789abcdefghij", domMessage(nonce, body)));
+    }
+
+    @Test
+    public void domJsIsFetchedWithoutNonceWhenThereIsNoToken() throws Exception {
+        configure("", false);
+        FakeServer server = startServer(nonce -> null);
+        server.domSigner = null;
+        Percy percy = new Percy(mock(RemoteWebDriver.class));
+
+        assertEquals("window.PercyDOM = {};", fetchDom(percy));
+        assertTrue(isEnabled(percy));
+        assertTrue(server.domNonces.isEmpty());
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
@@ -250,6 +301,25 @@ public class ServerIdentityTest {
         assertFalse(server.requests.contains("/percy/snapshot"), server.requests.toString());
         assertTrue(mockingDetails(driver).getInvocations().stream()
             .noneMatch(invocation -> invocation.getMethod().getName().startsWith("execute")));
+    }
+
+    /** The healthcheck proves the token, but the dom.js response is not signed correctly. */
+    private void assertDomJsRejected(DomSigner signer) throws Exception {
+        configure(TOKEN, false);
+        FakeServer cli = startServer(nonce -> hmacHex(TOKEN, nonce));
+        cli.domSigner = signer;
+        Percy percy = new Percy(mock(RemoteWebDriver.class));
+        assertTrue(isEnabled(percy));
+
+        assertEquals("", fetchDom(percy));
+        assertFalse(isEnabled(percy));
+        assertEquals("", getField(percy, "domJs"));
+    }
+
+    private static Object getField(Percy percy, String name) throws Exception {
+        Field field = Percy.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(percy);
     }
 
     private void configure(String token, boolean strict) throws Exception {
@@ -277,8 +347,11 @@ public class ServerIdentityTest {
         final List<String> requests = new CopyOnWriteArrayList<>();
         final List<String> nonces = new CopyOnWriteArrayList<>();
         private final Function<String, String> prover;
+        final List<String> domNonces = new CopyOnWriteArrayList<>();
         String healthcheckRedirect;
         String domRedirect;
+        // Signs dom.js responses for a nonce; null sends no proof.
+        DomSigner domSigner = (nonce, body) -> hmacHex(TOKEN, domMessage(nonce, body));
 
         FakeServer(String address, Function<String, String> prover) {
             this.address = address;
@@ -314,6 +387,14 @@ public class ServerIdentityTest {
                 }
             } else if ("/percy/dom.js".equals(path)) {
                 body = "window.PercyDOM = {};";
+                String nonce = exchange.getRequestHeaders().getFirst("x-percy-nonce");
+                if (nonce != null) {
+                    domNonces.add(nonce);
+                    String proof = domSigner == null ? null : domSigner.sign(nonce, body);
+                    if (proof != null) {
+                        exchange.getResponseHeaders().add("x-percy-proof", proof);
+                    }
+                }
             }
 
             byte[] payload = body.getBytes(StandardCharsets.UTF_8);
@@ -322,6 +403,15 @@ public class ServerIdentityTest {
                 out.write(payload);
             }
         }
+    }
+
+    private interface DomSigner {
+        String sign(String nonce, String body);
+    }
+
+    /** The message the CLI signs for dom.js: label, newline, nonce, newline, body. */
+    private static String domMessage(String nonce, String body) {
+        return "percy-dom-js\n" + nonce + "\n" + body;
     }
 
     private static byte[] hmac(String token, String nonce) {

@@ -16,6 +16,7 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 
 import java.net.URI;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -659,9 +660,31 @@ public class Percy {
             expected.getBytes(StandardCharsets.UTF_8), proof.getBytes(StandardCharsets.UTF_8));
     }
 
+    // Label that starts the signed dom.js message. A healthcheck nonce cannot contain it,
+    // so a healthcheck proof can never pass for a dom.js proof.
+    private static final String DOM_PROOF_LABEL = "percy-dom-js";
+
+    // True only for exactly one proof equal to the lowercase hex HMAC-SHA256, keyed with
+    // the run token, of the label, a newline, the nonce, a newline and the body bytes.
+    private static boolean domProofMatches(HttpResponse response, String nonce, byte[] body)
+            throws GeneralSecurityException {
+        Header[] proofs = response.getHeaders("x-percy-proof");
+        if (proofs.length != 1) {
+            return false;
+        }
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(PERCY_SERVER_TOKEN.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        mac.update((DOM_PROOF_LABEL + "\n" + nonce + "\n").getBytes(StandardCharsets.UTF_8));
+        String expected = toHex(mac.doFinal(body));
+        return MessageDigest.isEqual(
+            expected.getBytes(StandardCharsets.UTF_8), proofs[0].getValue().getBytes(StandardCharsets.UTF_8));
+    }
+
     /**
      * Decides whether the server that answered the healthcheck may be trusted. With a
-     * run token the server must prove it holds it. Without one (older CLIs) the server
+     * run token the server must prove it holds it. This holds whether or not strict mode
+     * is on: only a Percy CLI that implements the proof sets the token, so a missing or
+     * wrong proof means another process answered. Without a token (older CLIs) the server
      * cannot be verified: warn once, or refuse in strict mode.
      */
     private boolean checkServerIdentity(HttpResponse response, String nonce) throws GeneralSecurityException {
@@ -670,7 +693,8 @@ public class Percy {
             isServerIdentityVerified = proof != null && proofMatches(PERCY_SERVER_TOKEN, nonce, proof.getValue());
             if (!isServerIdentityVerified) {
                 log("The server at " + PERCY_SERVER_ADDRESS + " could not prove it is the Percy CLI "
-                    + "for this run, disabling snapshots");
+                    + "for this run, disabling snapshots. If you set PERCY_SERVER_TOKEN yourself, give "
+                    + "the same value to a Percy CLI version that supports it.");
             }
             return isServerIdentityVerified;
         }
@@ -762,6 +786,13 @@ public class Percy {
 
         try (CloseableHttpClient httpClient = HttpClientBuilder.create().disableRedirectHandling().build()) {
             HttpGet httpget = new HttpGet(PERCY_SERVER_ADDRESS + "/percy/dom.js");
+            // The healthcheck proof does not cover this response, as another process may
+            // answer it. With a token, the server must sign this script for a fresh nonce.
+            String nonce = null;
+            if (hasServerToken()) {
+                nonce = newNonce();
+                httpget.setHeader("x-percy-nonce", nonce);
+            }
             HttpResponse response = httpClient.execute(httpget);
             int statusCode = response.getStatusLine().getStatusCode();
 
@@ -769,7 +800,16 @@ public class Percy {
                 throw new RuntimeException("Failed with HTTP error code: " + statusCode);
             }
             HttpEntity httpEntity = response.getEntity();
-            String domString = EntityUtils.toString(httpEntity);
+            byte[] body = EntityUtils.toByteArray(httpEntity);
+            if (nonce != null && !domProofMatches(response, nonce, body)) {
+                isPercyEnabled = false;
+                log("The server at " + PERCY_SERVER_ADDRESS + " could not prove that the dom.js script "
+                    + "comes from the Percy CLI for this run, disabling snapshots");
+                return "";
+            }
+            // Decoded as EntityUtils.toString did before: the declared charset, else ISO-8859-1
+            Charset charset = ContentType.getOrDefault(httpEntity).getCharset();
+            String domString = new String(body, charset != null ? charset : StandardCharsets.ISO_8859_1);
             domJs = domString;
 
             return domString;
