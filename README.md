@@ -124,7 +124,8 @@ DOM and cookies back to that server. To make sure the server is really your Perc
   the token, both at startup and for the dom.js script it serves, otherwise the SDK takes no
   snapshots. This is always enforced when the token is present, whatever
   `PERCY_REQUIRE_SERVER_IDENTITY` says: only a CLI that implements the proof sets the token. To go
-  back to unverified behaviour, unset `PERCY_SERVER_TOKEN` for the test process.
+  back to unverified behaviour, start the test process without `PERCY_SERVER_TOKEN` and without
+  `PERCY_REQUIRE_SERVER_IDENTITY=true`; with strict mode still on, no token means no snapshots.
 - `PERCY_REQUIRE_SERVER_IDENTITY` - set to `true` to also take no snapshots when there is no token.
   Recommended on shared or persistent CI agents and multi-user machines. Off by default, in which
   case the SDK logs a warning once and carries on, so older Percy CLI versions keep working.
