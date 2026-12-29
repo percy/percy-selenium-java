@@ -130,7 +130,9 @@ Without a secret (an older Percy CLI, or no `percy exec`) the server cannot be c
 logs a warning once. Older Percy CLI versions never set the secret, so they keep working as before.
 Set `PERCY_REQUIRE_SERVER_IDENTITY=true` to disable snapshots in that case, which is recommended on
 shared or persistent CI agents and multi-user machines. That setting does not change runs that have
-a secret: the check always applies to them. To turn it off, unset `PERCY_SERVER_TOKEN` for the tests.
+a secret: the check always applies to them. To turn the check off, start the tests without
+`PERCY_SERVER_TOKEN` and without `PERCY_REQUIRE_SERVER_IDENTITY=true`; with strict mode still on, no
+secret means no snapshots.
 
 
 ## Upgrading
