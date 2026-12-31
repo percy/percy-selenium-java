@@ -114,6 +114,22 @@ logged-in session load during asset discovery. To stop sending them, set
 `PERCY_DO_NOT_USE_CAPTURED_COOKIES=true`. With this set, assets that need a session may fail to load
 and snapshots can render incorrectly; the SDK logs a warning once when the option is active.
 
+### Server identity
+
+The SDK runs the script it downloads from the Percy CLI server in your page, and sends your page's
+DOM and cookies back to that server. To make sure the server is really your Percy CLI:
+
+- `PERCY_SERVER_TOKEN` - a per-run secret. A Percy CLI version that supports it sets this for you in
+  `percy exec`; you never set it by hand. When it is present, the server has to prove that it holds
+  the token, both at startup and for the dom.js script it serves, otherwise the SDK takes no
+  snapshots. This is always enforced when the token is present, whatever
+  `PERCY_REQUIRE_SERVER_IDENTITY` says: only a CLI that implements the proof sets the token. To go
+  back to unverified behaviour, start the test process without `PERCY_SERVER_TOKEN` and without
+  `PERCY_REQUIRE_SERVER_IDENTITY=true`; with strict mode still on, no token means no snapshots.
+- `PERCY_REQUIRE_SERVER_IDENTITY` - set to `true` to also take no snapshots when there is no token.
+  Recommended on shared or persistent CI agents and multi-user machines. Off by default, in which
+  case the SDK logs a warning once and carries on, so older Percy CLI versions keep working.
+
 
 ## Upgrading
 
