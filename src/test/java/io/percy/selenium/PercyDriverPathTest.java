@@ -16,6 +16,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -52,6 +54,31 @@ import java.time.Duration;
  * non-{@code SdkTest} reachable lines.
  */
 public class PercyDriverPathTest {
+
+    // `npm test` runs under `percy exec`, which may set a per-run secret that the
+    // fake servers here cannot prove they hold.
+    private Object originalServerToken;
+    private Object originalRequireIdentity;
+
+    @BeforeEach
+    public void clearServerToken() throws Exception {
+        originalServerToken = swapStaticField("PERCY_SERVER_TOKEN", null);
+        originalRequireIdentity = swapStaticField("PERCY_REQUIRE_SERVER_IDENTITY", false);
+    }
+
+    @AfterEach
+    public void restoreServerToken() throws Exception {
+        swapStaticField("PERCY_SERVER_TOKEN", originalServerToken);
+        swapStaticField("PERCY_REQUIRE_SERVER_IDENTITY", originalRequireIdentity);
+    }
+
+    private static Object swapStaticField(String fieldName, Object value) throws Exception {
+        Field field = Percy.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        Object previous = field.get(null);
+        field.set(null, value);
+        return previous;
+    }
 
     // ------------------------------------------------------------------
     // snapshot(name, options) full flow: cookie failure, responsive branch,
