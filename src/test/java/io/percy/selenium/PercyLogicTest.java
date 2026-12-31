@@ -1,7 +1,9 @@
 package io.percy.selenium;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -864,12 +866,37 @@ public class PercyLogicTest {
     }
 
     @Test
-    public void healthcheckDisablesForUnsupportedCliMajorVersion() throws Exception {
+    public void healthcheckEnablesForSupportedCliVersions() throws Exception {
+        for (String version : new String[] {"1.33.2", "2.0.0", "2.0.0-beta.1"}) {
+            assertEquals("true:", healthcheckWithCliVersion(version), version);
+        }
+    }
+
+    @Test
+    public void healthcheckDisablesForUnsupportedCliVersions() throws Exception {
+        for (String version : new String[] {"0.42.0", "3.0.0", "10.0.0", "20.0.0", "unknown"}) {
+            String result = healthcheckWithCliVersion(version);
+            assertTrue(result.startsWith("false:"), result);
+            assertTrue(result.contains("Unsupported Percy CLI version, " + version + ". "
+                + "This SDK supports Percy CLI 1.x and 2.x. "
+                + "Update the Percy SDK or CLI. Snapshots are disabled."), result);
+        }
+    }
+
+    @Test
+    public void healthcheckExplainsMissingCliVersion() throws Exception {
+        String result = healthcheckWithCliVersion(null);
+        assertTrue(result.startsWith("false:"), result);
+        assertTrue(result.contains("You may be using @percy/agent which is no longer supported"), result);
+    }
+
+    // Returns "<isPercyEnabled>:<stdout>" for a CLI that reports the given version.
+    private static String healthcheckWithCliVersion(String version) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
         server.createContext("/percy/healthcheck", new HttpHandler() {
             @Override
             public void handle(HttpExchange exchange) throws IOException {
-                exchange.getResponseHeaders().add("x-percy-core-version", "2.0.0");
+                if (version != null) { exchange.getResponseHeaders().add("x-percy-core-version", version); }
                 byte[] body = "{}".getBytes("UTF-8");
                 exchange.sendResponseHeaders(HttpURLConnection.HTTP_OK, body.length);
                 try (OutputStream os = exchange.getResponseBody()) { os.write(body); }
@@ -878,11 +905,15 @@ public class PercyLogicTest {
         server.start();
 
         String originalAddress = getStaticStringField(Percy.class, "PERCY_SERVER_ADDRESS");
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
             setStaticField(Percy.class, "PERCY_SERVER_ADDRESS", "http://localhost:" + server.getAddress().getPort());
+            System.setOut(new PrintStream(out, true));
             Percy percy = new Percy(mock(RemoteWebDriver.class));
-            assertFalse(getBooleanField(percy, "isPercyEnabled"));
+            return getBooleanField(percy, "isPercyEnabled") + ":" + out;
         } finally {
+            System.setOut(originalOut);
             setStaticField(Percy.class, "PERCY_SERVER_ADDRESS", originalAddress);
             server.stop(0);
         }

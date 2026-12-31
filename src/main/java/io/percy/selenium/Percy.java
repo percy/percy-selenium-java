@@ -1,5 +1,6 @@
 package io.percy.selenium;
 
+import org.apache.http.Header;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpResponse;
 import org.apache.http.util.EntityUtils;
@@ -565,20 +566,24 @@ public class Percy {
                 throw new RuntimeException("Failed with HTTP error code : " + statusCode);
             }
 
-            String version = response.getFirstHeader("x-percy-core-version").getValue();
+            Header versionHeader = response.getFirstHeader("x-percy-core-version");
 
-            if (version == null) {
-                log("You may be using @percy/agent" +
-                    "which is no longer supported by this SDK." +
-                    "Please uninstall @percy/agent and install @percy/cli instead." +
+            if (versionHeader == null) {
+                log("You may be using @percy/agent " +
+                    "which is no longer supported by this SDK. " +
+                    "Please uninstall @percy/agent and install @percy/cli instead. " +
                     "https://www.browserstack.com/docs/percy/migration/migrate-to-cli"
                     );
 
                 return false;
             }
 
-            if (!version.split("\\.")[0].equals("1")) {
-                log("Unsupported Percy CLI version, " + version);
+            String version = versionHeader.getValue();
+            String majorVersion = version.split("\\.")[0];
+            if (!majorVersion.equals("1") && !majorVersion.equals("2")) {
+                log("Unsupported Percy CLI version, " + version + ". " +
+                    "This SDK supports Percy CLI 1.x and 2.x. " +
+                    "Update the Percy SDK or CLI. Snapshots are disabled.");
 
                 return false;
             }

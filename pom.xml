@@ -219,9 +219,8 @@
                       <!-- Green floor for the deterministic mock/HTTP-covered
                            logic. Locally (macOS, without the live-browser
                            SdkTest) the suite covers 742/747 = ~0.9933 lines;
-                           the only five misses are behaviorally unreachable
-                           defensive branches (a null core-version header that
-                           Apache HttpClient never yields, the ChromeDriver
+                           the only misses are behaviorally unreachable
+                           defensive branches (the ChromeDriver
                            no-CDP reflection fallback, and a non-numeric width
                            that the widths-config parser cannot produce). The
                            floor is set ~0.05 below the achieved ratio to absorb
